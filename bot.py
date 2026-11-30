@@ -4252,6 +4252,13 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
         await release_image_cooldown("uncompleted_payment_task")
         return
 
+    reply_requested = _is_ipay_question(caption)
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        reply_requested = reply_requested and _is_group_message_for_bot(
+            message,
+            getattr(context, "bot", None),
+        )
+
     gemini_client = context.application.bot_data.get("gemini_client")
     guide: Guide = context.application.bot_data.get("guide")
 
@@ -4265,7 +4272,9 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
     )
 
     # When Gemini Vision is active and user provided a caption or it's a domain-specific issue (payment, wallet):
-    if gemini_client and (caption or domain in {"payment", "wallet"} or (category and caption)):
+    if reply_requested and gemini_client and (
+        caption or domain in {"payment", "wallet"} or (category and caption)
+    ):
         vision_reply = await _gemini_analyze_screenshot(
             gemini_client,
             image_bytes,
@@ -4291,6 +4300,14 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
     if not category:
         if duplicate_image:
             await warn_for_duplicate_image()
+            return
+        if not reply_requested:
+            log.info(
+                "SCREENSHOT AUTO-REPLY SKIPPED "
+                "(chat_id=%s, message_id=%s, reason=no_explicit_ipay_question)",
+                chat.id,
+                message.message_id,
+            )
             return
         if _is_technical_error_screenshot(ocr_text) or domain == "technical_error":
             log.info(
@@ -4433,6 +4450,14 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             message.message_id,
             category,
         )
+    if not reply_requested:
+        log.info(
+            "SCREENSHOT AUTO-REPLY SKIPPED "
+            "(chat_id=%s, message_id=%s, reason=no_explicit_ipay_question)",
+            chat.id,
+            message.message_id,
+        )
+        return
     log.info(
         "CLASSIFICATION RESULT (chat_id=%s, message_id=%s, category=%s)",
         chat.id,
@@ -4488,6 +4513,7 @@ async def _reply_to_screenshot(context, chat_id: int, message_id: int, text: str
     await context.bot.send_message(
         chat_id=chat_id,
         text=text,
+        parse_mode="HTML",
         reply_to_message_id=message_id,
     )
 

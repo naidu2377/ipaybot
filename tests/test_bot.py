@@ -360,6 +360,7 @@ class BotTests(unittest.TestCase):
             message_id=990,
             photo=[SimpleNamespace(file_id="visual-lock-stamp")],
             document=None,
+            caption="iPAY, can you check this screenshot?",
         )
         update = SimpleNamespace(
             effective_message=message,
@@ -947,12 +948,14 @@ class BotTests(unittest.TestCase):
                 bot=SimpleNamespace(
                     send_message=AsyncMock(),
                     delete_message=AsyncMock(),
+                    username="ipaybot",
                 ),
             )
             message = SimpleNamespace(
                 message_id=11,
                 photo=[SimpleNamespace(file_id="photo")],
                 document=None,
+                caption="@ipaybot iPAY, can you check this payment?",
             )
             update = SimpleNamespace(
                 effective_message=message,
@@ -999,11 +1002,54 @@ class BotTests(unittest.TestCase):
             bot.logging.WARNING,
         )
 
+    def test_screenshot_without_explicit_ipay_question_is_not_replied_to(self):
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={}),
+            bot=SimpleNamespace(send_message=AsyncMock(), username="ipaybot"),
+        )
+        message = SimpleNamespace(
+            message_id=15,
+            photo=[SimpleNamespace(file_id="photo")],
+            document=None,
+        )
+        update = SimpleNamespace(
+            effective_message=message,
+            effective_chat=SimpleNamespace(id=-100, type="supergroup"),
+            effective_user=SimpleNamespace(id=5),
+        )
+        with (
+            patch.object(bot, "DB_PATH", self.root / "no-screenshot-reply.sqlite3"),
+            patch.object(
+                bot,
+                "_download_screenshot_bytes",
+                new=AsyncMock(return_value=b"payment-image"),
+            ),
+            patch.object(
+                bot,
+                "_read_screenshot_text",
+                new=AsyncMock(return_value="Paytm Success Transaction complete"),
+            ) as read_text,
+        ):
+            asyncio.run(bot.group_screenshot_handler(update, context))
+
+        read_text.assert_awaited_once()
+        context.bot.send_message.assert_not_awaited()
+
+    def test_screenshot_replies_parse_html_formatting(self):
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+        asyncio.run(bot._reply_to_screenshot(context, -100, 16, "<b>Payment</b>"))
+        context.bot.send_message.assert_awaited_once_with(
+            chat_id=-100,
+            text="<b>Payment</b>",
+            parse_mode="HTML",
+            reply_to_message_id=16,
+        )
+
     def test_concurrent_pending_uploads_are_replied_once_and_anchored_correctly(self):
         async def scenario():
             context = SimpleNamespace(
                 application=SimpleNamespace(bot_data={}),
-                bot=SimpleNamespace(send_message=AsyncMock()),
+                bot=SimpleNamespace(send_message=AsyncMock(), username="ipaybot"),
             )
 
             def make_update(message_id, file_id, media_type):
@@ -1019,6 +1065,7 @@ class BotTests(unittest.TestCase):
                         if media_type == "document"
                         else None
                     ),
+                    caption="@ipaybot iPAY, can you check this screenshot?",
                 )
                 return SimpleNamespace(
                     effective_message=message,
@@ -1468,7 +1515,7 @@ class BotTests(unittest.TestCase):
         async def scenario():
             context = SimpleNamespace(
                 application=SimpleNamespace(bot_data={}),
-                bot=SimpleNamespace(send_message=AsyncMock()),
+                bot=SimpleNamespace(send_message=AsyncMock(), username="ipaybot"),
             )
 
             def make_update(message_id, user_id, file_id):
@@ -1477,6 +1524,7 @@ class BotTests(unittest.TestCase):
                         message_id=message_id,
                         photo=[SimpleNamespace(file_id=file_id)],
                         document=None,
+                        caption="@ipaybot iPAY, can you check this screenshot?",
                     ),
                     effective_chat=SimpleNamespace(id=-100, type="supergroup"),
                     effective_user=SimpleNamespace(id=user_id),
@@ -1594,12 +1642,14 @@ class BotTests(unittest.TestCase):
                 bot=SimpleNamespace(
                     send_message=AsyncMock(),
                     delete_message=AsyncMock(),
+                    username="ipaybot",
                 ),
             )
             message = SimpleNamespace(
                 message_id=41,
                 photo=[],
                 document=SimpleNamespace(file_id="image-document", mime_type="image/png"),
+                caption="@ipaybot iPAY, can you check this screenshot?",
             )
             update = SimpleNamespace(
                 effective_message=message,
@@ -1613,6 +1663,7 @@ class BotTests(unittest.TestCase):
                     document=SimpleNamespace(
                         file_id="same-image-document", mime_type="image/jpeg"
                     ),
+                    caption="@ipaybot iPAY, can you check this screenshot?",
                 ),
                 effective_chat=SimpleNamespace(id=-100, type="group"),
                 effective_user=SimpleNamespace(id=8),
@@ -1683,6 +1734,7 @@ class BotTests(unittest.TestCase):
                     bot=SimpleNamespace(
                         send_message=AsyncMock(),
                         delete_message=AsyncMock(),
+                        username="ipaybot",
                     ),
                 )
 
@@ -1703,6 +1755,7 @@ class BotTests(unittest.TestCase):
                                 if as_document
                                 else None
                             ),
+                            caption="@ipaybot iPAY, can you check this screenshot?",
                         ),
                         effective_chat=SimpleNamespace(
                             id=chat_id,
@@ -1772,6 +1825,7 @@ class BotTests(unittest.TestCase):
             bot=SimpleNamespace(
                 send_message=AsyncMock(),
                 delete_message=AsyncMock(),
+                username="ipaybot",
             ),
         )
         updates = [
@@ -1780,6 +1834,7 @@ class BotTests(unittest.TestCase):
                     message_id=900 + index,
                     photo=[SimpleNamespace(file_id="same-image")],
                     document=None,
+                    caption="@ipaybot iPAY, can you check this screenshot?",
                 ),
                 effective_chat=SimpleNamespace(id=-900, type="group"),
                 effective_user=SimpleNamespace(id=901),
@@ -1893,6 +1948,7 @@ class BotTests(unittest.TestCase):
             bot=SimpleNamespace(
                 send_message=AsyncMock(),
                 delete_message=AsyncMock(),
+                username="ipaybot",
             ),
         )
 
@@ -1961,6 +2017,7 @@ class BotTests(unittest.TestCase):
                     message_id=message_id,
                     photo=[SimpleNamespace(file_id=f"retry-{message_id}")],
                     document=None,
+                    caption="iPAY, can you check this screenshot?",
                 ),
                 effective_chat=SimpleNamespace(id=905, type="private"),
                 effective_user=SimpleNamespace(id=906),
@@ -2017,6 +2074,7 @@ class BotTests(unittest.TestCase):
                     message_id=message_id,
                     photo=[SimpleNamespace(file_id=f"failed-reply-{message_id}")],
                     document=None,
+                    caption="iPAY, can you check this screenshot?",
                 ),
                 effective_chat=SimpleNamespace(id=907, type="private"),
                 effective_user=SimpleNamespace(id=908),
@@ -2051,12 +2109,13 @@ class BotTests(unittest.TestCase):
     def test_strict_locked_ocr_cannot_be_vetoed_by_gemini(self):
         context = SimpleNamespace(
             application=SimpleNamespace(bot_data={"gemini_client": object()}),
-            bot=SimpleNamespace(send_message=AsyncMock()),
+            bot=SimpleNamespace(send_message=AsyncMock(), username="ipaybot"),
         )
         message = SimpleNamespace(
             message_id=949,
             photo=[SimpleNamespace(file_id="candidate-image")],
             document=None,
+            caption="@ipaybot iPAY, can you check this screenshot?",
         )
         update = SimpleNamespace(
             effective_message=message,
@@ -2105,6 +2164,7 @@ class BotTests(unittest.TestCase):
             message_id=950,
             photo=[SimpleNamespace(file_id="private-image")],
             document=None,
+            caption="iPAY, can you check this screenshot?",
         )
         update = SimpleNamespace(
             effective_message=message,
