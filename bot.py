@@ -1576,11 +1576,40 @@ def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
     return row[0] if row else default
 
 
+def _get_settings(keys: List[str]) -> Dict[str, str]:
+    if not keys:
+        return {}
+    if supabase_enabled():
+        rows = (
+            supabase_client()
+            .table("settings")
+            .select("key, value")
+            .in_("key", keys)
+            .execute()
+            .data
+            or []
+        )
+        return {row["key"]: row["value"] for row in rows}
+
+    placeholders = ",".join("?" for _ in keys)
+    with closing(db()) as conn:
+        rows = conn.execute(
+            f"SELECT key, value FROM settings WHERE key IN ({placeholders})",
+            keys,
+        ).fetchall()
+    return {key: value for key, value in rows}
+
+
 async def _async_get_setting(
     key: str, default: Optional[str] = None
 ) -> Optional[str]:
     """Read a setting without blocking the Telegram event loop."""
     return await asyncio.to_thread(get_setting, key, default)
+
+
+async def _async_get_settings(keys: List[str]) -> Dict[str, str]:
+    """Read several settings in one storage request without blocking updates."""
+    return await asyncio.to_thread(_get_settings, keys)
 
 
 def set_setting(key: str, value: str) -> None:
@@ -1902,6 +1931,55 @@ def add_message(chat_id: int, role: str, content: str) -> None:
         conn.commit()
 
 
+def _add_conversation_turn(chat_id: int, question: str, answer: str) -> None:
+    created_at = int(time.time())
+    messages = [
+        {
+            "chat_id": chat_id,
+            "role": role,
+            "content": content[:4000],
+            "created_at": created_at,
+        }
+        for role, content in (("user", question), ("assistant", answer))
+    ]
+    if supabase_enabled():
+        client = supabase_client()
+        client.table("messages").insert(messages).execute()
+        overflow = (
+            client.table("messages")
+            .select("id")
+            .eq("chat_id", chat_id)
+            .order("created_at", desc=True)
+            .order("id", desc=True)
+            .range(12, 999)
+            .execute()
+            .data
+            or []
+        )
+        if overflow:
+            client.table("messages").delete().in_(
+                "id", [row["id"] for row in overflow]
+            ).execute()
+        return
+
+    with closing(db()) as conn:
+        conn.executemany(
+            "INSERT INTO messages(chat_id, role, content, created_at) "
+            "VALUES(?,?,?,?)",
+            [
+                (chat_id, message["role"], message["content"], created_at)
+                for message in messages
+            ],
+        )
+        conn.execute(
+            """DELETE FROM messages WHERE chat_id=? AND rowid NOT IN
+               (SELECT rowid FROM messages WHERE chat_id=?
+                ORDER BY created_at DESC, rowid DESC LIMIT 12)""",
+            (chat_id, chat_id),
+        )
+        conn.commit()
+
+
 def get_history(chat_id: int) -> List[Dict[str, str]]:
     if supabase_enabled():
         rows = (
@@ -1959,12 +2037,8 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def _async_add_conversation_turn(
     chat_id: int, question: str, answer: str
 ) -> None:
-    """Persist a turn in order, using one bounded worker-pool operation."""
-    def write_turn() -> None:
-        add_message(chat_id, "user", question)
-        add_message(chat_id, "assistant", answer)
-
-    await asyncio.to_thread(write_turn)
+    """Persist both parts of a turn in one bounded worker-pool operation."""
+    await asyncio.to_thread(_add_conversation_turn, chat_id, question, answer)
 
 
 async def _typing_heartbeat(bot, chat_id: int) -> None:
@@ -3844,7 +3918,16 @@ def _screenshot_image_hash(image_bytes: bytes) -> str:
     return hashlib.sha256(image_bytes).hexdigest()
 
 
-def _duplicate_image_warning(user_id: int, deleted: bool) -> str:
+def _duplicate_image_warning(
+    username: Optional[str],
+    first_name: Optional[str],
+    deleted: bool,
+) -> str:
+    user_name = (
+        f"@{username}"
+        if username
+        else first_name or "username unavailable"
+    )
     deletion_notice = (
         "🗑️ Your repeated image has been deleted."
         if deleted
@@ -3860,7 +3943,7 @@ def _duplicate_image_warning(user_id: int, deleted: bool) -> str:
         wait_period = f"{cooldown} second" if cooldown == 1 else f"{cooldown} seconds"
     return (
         "⚠️ DUPLICATE IMAGE DETECTED!\n\n"
-        f"🆔 User ID: {user_id}\n\n"
+        f"👤 User: {user_name}\n\n"
         f"{deletion_notice}\n\n"
         f"⏳ Please wait {wait_period} before sending the same image again.\n\n"
         "◆ THANK YOU FOR YOUR COOPERATION!"
@@ -3891,10 +3974,11 @@ async def _send_duplicate_screenshot_warning(
     context,
     chat_id: int,
     message_id: int,
-    user_id: int,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
 ) -> None:
     deleted = await _delete_duplicate_screenshot(context, chat_id, message_id)
-    warning = _duplicate_image_warning(user_id, deleted)
+    warning = _duplicate_image_warning(username, first_name, deleted)
     try:
         await context.bot.send_message(chat_id=chat_id, text=warning)
     except TelegramError as exc:
@@ -3912,6 +3996,8 @@ async def _claim_screenshot_image_or_warn(
     image_hash: str,
     *,
     defer_warning: bool = False,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
 ) -> tuple[bool, bool]:
     """Return whether processing may proceed and whether a cooldown was claimed."""
     try:
@@ -3937,7 +4023,8 @@ async def _claim_screenshot_image_or_warn(
             context,
             chat_id,
             message_id,
-            user_id,
+            username,
+            first_name,
         )
     return False, False
 
@@ -4182,7 +4269,8 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             context,
             chat.id,
             message.message_id,
-            user_id,
+            getattr(user, "username", None),
+            getattr(user, "first_name", None),
         )
 
     if user_id is not None and image_hash is not None:
@@ -4760,12 +4848,15 @@ async def dailyreport_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await message.reply_text("Could not generate the report. Confirm the question analytics migration has run and check the bot logs.")
 
 
-def _enabled_languages() -> List[str]:
-    configured = get_setting("enabled_languages")
+def _parse_enabled_languages(configured: Optional[str]) -> List[str]:
     if configured is None:
         return list(SUPPORTED_LANGUAGES)
     enabled = {item.strip().casefold() for item in configured.split(",") if item.strip()}
     return [language for language in SUPPORTED_LANGUAGES if language.casefold() in enabled]
+
+
+def _enabled_languages() -> List[str]:
+    return _parse_enabled_languages(get_setting("enabled_languages"))
 
 
 async def _async_enabled_languages() -> List[str]:
@@ -6772,6 +6863,7 @@ async def _ai_answer(
     history = await asyncio.to_thread(get_history, chat_id)
     history = history[-12:]
     if gemini_client is not None:
+        generation_started = time.monotonic()
         try:
             answer = await _gemini_answer(
                 gemini_client,
@@ -6792,6 +6884,11 @@ async def _ai_answer(
                 _safe_error_detail(exc),
             )
             raise
+        finally:
+            log.info(
+                "Gemini chat generation finished (duration_ms=%s)",
+                round((time.monotonic() - generation_started) * 1000),
+            )
 
 
 def _ai_unavailable_answer(question: str, guide: Guide) -> str:
@@ -6973,10 +7070,19 @@ async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     guide: Guide = context.application.bot_data["guide"]
 
-    if not AI_ENABLED or await _async_get_setting("ai_enabled", "on") == "off":
+    if not AI_ENABLED:
         return
-    if is_group and await _async_get_setting(f"ai_group:{chat.id}", "on") == "off":
+
+    group_setting_key = f"ai_group:{chat.id}" if is_group else None
+    settings_keys = ["ai_enabled", "enabled_languages"]
+    if group_setting_key:
+        settings_keys.append(group_setting_key)
+    settings = await _async_get_settings(settings_keys)
+    if settings.get("ai_enabled", "on") == "off":
         return
+    if group_setting_key and settings.get(group_setting_key, "on") == "off":
+        return
+    enabled_languages = _parse_enabled_languages(settings.get("enabled_languages"))
 
     # Keep these short menu prompts separate from ordinary support questions unless replying to a message.
     clean_text = re.sub(r"@\w+", "", text).strip().lower()
@@ -7052,12 +7158,11 @@ async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 question,
                 conversation_id,
                 guide,
-                enabled_languages=await _async_enabled_languages(),
+                enabled_languages=enabled_languages,
                 gemini_client=gemini_client,
             )
         finally:
             await _stop_background_task(typing_task)
-        await _async_add_conversation_turn(conversation_id, question, answer)
         answer_with_support = answer
         user_wants_guide_image = bool(
             re.search(
@@ -7065,9 +7170,20 @@ async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 question.lower(),
             )
         )
+        await message.reply_text(answer_with_support)
         if pages and pages[0].image_path and user_wants_guide_image:
             await _send_guide_page(message, pages[0])
-        await message.reply_text(answer_with_support)
+        try:
+            await _async_add_conversation_turn(
+                conversation_id,
+                question,
+                answer_with_support,
+            )
+        except Exception as exc:
+            log.warning(
+                "Conversation history persistence failed (%s)",
+                type(exc).__name__,
+            )
         has_approved_source = bool(
             pages or await asyncio.to_thread(_matching_custom_faqs, question)
         )

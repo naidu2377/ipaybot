@@ -1905,7 +1905,7 @@ class BotTests(unittest.TestCase):
                     document=None,
                 ),
                 effective_chat=SimpleNamespace(id=-901, type="supergroup"),
-                effective_user=SimpleNamespace(id=902),
+                effective_user=SimpleNamespace(id=902, first_name="Test User"),
             )
 
         async def scenario():
@@ -1929,7 +1929,8 @@ class BotTests(unittest.TestCase):
             message_id=911,
         )
         warning = context.bot.send_message.await_args.kwargs["text"]
-        self.assertIn("🆔 User ID: 902", warning)
+        self.assertIn("👤 User: Test User", warning)
+        self.assertNotIn("User ID", warning)
         self.assertIn(
             "The bot could not delete the repeated image. Please remove it manually.",
             warning,
@@ -1958,7 +1959,7 @@ class BotTests(unittest.TestCase):
                     document=None,
                 ),
                 effective_chat=SimpleNamespace(id=903, type="private"),
-                effective_user=SimpleNamespace(id=904),
+                effective_user=SimpleNamespace(id=904, username="ipay_member"),
             )
 
         async def scenario():
@@ -1982,13 +1983,13 @@ class BotTests(unittest.TestCase):
             message_id=921,
         )
         self.assertIn(
-            "🆔 User ID: 904",
+            "👤 User: @ipay_member",
             context.bot.send_message.await_args.kwargs["text"],
         )
         self.assertEqual(
             context.bot.send_message.await_args.kwargs["text"],
             "⚠️ DUPLICATE IMAGE DETECTED!\n\n"
-            "🆔 User ID: 904\n\n"
+            "👤 User: @ipay_member\n\n"
             "🗑️ Your repeated image has been deleted.\n\n"
             "⏳ Please wait 5 minutes before sending the same image again.\n\n"
             "◆ THANK YOU FOR YOUR COOPERATION!",
@@ -3964,15 +3965,29 @@ class BotTests(unittest.TestCase):
                 "_ai_answer",
                 new=AsyncMock(return_value=("Check the payment status.", [])),
             ) as ai_answer,
-            patch.object(bot, "add_message") as add_message,
+            patch.object(
+                bot,
+                "_async_get_settings",
+                new=AsyncMock(
+                    return_value={"ai_enabled": "on", "enabled_languages": ""}
+                ),
+            ),
+            patch.object(
+                bot,
+                "_async_add_conversation_turn",
+                new=AsyncMock(),
+            ) as add_turn,
         ):
             asyncio.run(bot.ai_reply(update, context))
 
         ai_answer.assert_awaited_once()
         self.assertEqual(ai_answer.await_args.args[1], conversation_id)
         self.assertNotEqual(conversation_id, -10042)
-        self.assertEqual(add_message.call_count, 2)
-        self.assertEqual(add_message.call_args_list[0].args[0], conversation_id)
+        add_turn.assert_awaited_once_with(
+            conversation_id,
+            "@ipaybot where is my deposit?",
+            "Check the payment status.",
+        )
         self.assertIn("Check the payment status.", message.reply_text.await_args.args[0])
 
     def test_group_reply_to_bot_message_gets_a_response(self):
@@ -4040,8 +4055,20 @@ class BotTests(unittest.TestCase):
                 "_ai_answer",
                 new=AsyncMock(return_value=("Check the payment app status.", [])),
             ) as ai_answer,
-            patch.object(bot, "_async_enabled_languages", new=AsyncMock(return_value=[])),
-            patch.object(bot, "_async_add_conversation_turn", new=AsyncMock()),
+            patch.object(
+                bot,
+                "_async_get_settings",
+                new=AsyncMock(
+                    return_value={"ai_enabled": "on", "enabled_languages": ""}
+                ),
+            ),
+            patch.object(
+                bot,
+                "_async_add_conversation_turn",
+                new=AsyncMock(
+                    side_effect=RuntimeError("storage unavailable")
+                ),
+            ) as save_turn,
             patch.object(bot, "_save_question_event", new=AsyncMock()),
             patch.object(bot, "_matching_custom_faqs", return_value=[]),
         ):
@@ -4051,10 +4078,13 @@ class BotTests(unittest.TestCase):
                     bot.ai_reply(update, context),
                 )
 
-            asyncio.run(process_duplicate_update())
+            with self.assertLogs("ipay-bot", level="WARNING") as logs:
+                asyncio.run(process_duplicate_update())
 
         ai_answer.assert_awaited_once()
         message.reply_text.assert_awaited_once()
+        save_turn.assert_awaited_once()
+        self.assertIn("Conversation history persistence failed", logs.output[0])
 
     def test_unaddressed_group_question_is_ignored_before_retrieval(self):
         for index, text in enumerate(
@@ -4179,14 +4209,22 @@ class BotTests(unittest.TestCase):
                 answer = "Here is the relevant support guidance."
                 with (
                     patch.object(bot, "DB_PATH", self.root / f"greeting-{index}.sqlite3"),
-                    patch.object(bot, "get_setting", return_value="on"),
-                    patch.object(bot, "_enabled_languages", return_value=("English",)),
+                    patch.object(
+                        bot,
+                        "_async_get_settings",
+                        new=AsyncMock(
+                            return_value={
+                                "ai_enabled": "on",
+                                "enabled_languages": "English",
+                            }
+                        ),
+                    ),
                     patch.object(
                         bot,
                         "_ai_answer",
                         new=AsyncMock(return_value=(answer, [])),
                     ) as ai_answer,
-                    patch.object(bot, "add_message"),
+                    patch.object(bot, "_async_add_conversation_turn", new=AsyncMock()),
                     patch.object(bot, "_save_question_event", new=AsyncMock()),
                 ):
                     asyncio.run(bot.ai_reply(update, context))
@@ -5454,24 +5492,62 @@ class BotTests(unittest.TestCase):
             # CommandHandler must NOT match ordinary text without leading /
             self.assertFalse(handler.check_update(upd))
 
+    def test_conversation_turn_batches_supabase_storage(self):
+        table = MagicMock()
+        table.insert.return_value.execute.return_value = SimpleNamespace(data=[])
+        table.select.return_value.eq.return_value.order.return_value.order.return_value.range.return_value.execute.return_value = (
+            SimpleNamespace(data=[])
+        )
+        client = MagicMock()
+        client.table.return_value = table
+
+        with patch.object(bot, "supabase_enabled", return_value=True), patch.object(
+            bot, "supabase_client", return_value=client
+        ):
+            bot._add_conversation_turn(77, "question", "answer")
+
+        inserted = table.insert.call_args.args[0]
+        self.assertEqual([row["role"] for row in inserted], ["user", "assistant"])
+        self.assertEqual(
+            [row["content"] for row in inserted],
+            ["question", "answer"],
+        )
+        self.assertEqual(table.insert.call_count, 1)
+        self.assertEqual(table.select.call_count, 1)
+        table.delete.assert_not_called()
+
+    def test_conversation_turn_keeps_only_the_latest_twelve_messages(self):
+        db_path = self.root / "conversation-turns.sqlite3"
+        with patch.object(bot, "DB_PATH", db_path), patch.object(
+            bot, "supabase_enabled", return_value=False
+        ):
+            for index in range(7):
+                bot._add_conversation_turn(
+                    77,
+                    f"question-{index}",
+                    f"answer-{index}",
+                )
+            history = bot.get_history(77)
+
+        self.assertEqual(len(history), 12)
+        self.assertEqual(history[0]["content"], "question-1")
+        self.assertEqual(history[-1]["content"], "answer-6")
+
     def test_async_conversation_turn_uses_worker_and_preserves_write_order(self):
         import threading
 
         main_thread = threading.get_ident()
         writes = []
 
-        def record(chat_id, role, content):
-            writes.append((chat_id, role, content, threading.get_ident()))
+        def record(chat_id, question, answer):
+            writes.append((chat_id, question, answer, threading.get_ident()))
 
-        with patch.object(bot, "add_message", side_effect=record):
+        with patch.object(bot, "_add_conversation_turn", side_effect=record):
             asyncio.run(bot._async_add_conversation_turn(77, "question", "answer"))
 
-        self.assertEqual([(row[1], row[2]) for row in writes], [
-            ("user", "question"),
-            ("assistant", "answer"),
-        ])
-        self.assertTrue(all(row[3] != main_thread for row in writes))
-        self.assertEqual(len({row[3] for row in writes}), 1)
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][:3], (77, "question", "answer"))
+        self.assertNotEqual(writes[0][3], main_thread)
 
     def test_async_setting_access_runs_sync_database_function_in_worker(self):
         import threading
@@ -5489,6 +5565,44 @@ class BotTests(unittest.TestCase):
         self.assertEqual(result, "on")
         self.assertEqual(observed[0][:2], ("ai_enabled", "off"))
         self.assertNotEqual(observed[0][2], main_thread)
+
+    def test_multiple_settings_are_loaded_with_one_supabase_query(self):
+        keys = ["ai_enabled", "enabled_languages", "ai_group:-42"]
+        rows = [
+            {"key": "ai_enabled", "value": "on"},
+            {"key": "enabled_languages", "value": "English"},
+            {"key": "ai_group:-42", "value": "off"},
+        ]
+        table = MagicMock()
+        table.select.return_value.in_.return_value.execute.return_value = (
+            SimpleNamespace(data=rows)
+        )
+        client = MagicMock()
+        client.table.return_value = table
+
+        with patch.object(bot, "supabase_enabled", return_value=True), patch.object(
+            bot, "supabase_client", return_value=client
+        ):
+            settings = bot._get_settings(keys)
+
+        self.assertEqual(settings, {row["key"]: row["value"] for row in rows})
+        client.table.assert_called_once_with("settings")
+        table.select.assert_called_once_with("key, value")
+        table.select.return_value.in_.assert_called_once_with("key", keys)
+
+    def test_multiple_settings_are_loaded_from_sqlite(self):
+        db_path = self.root / "batched-settings.sqlite3"
+        with patch.object(bot, "DB_PATH", db_path), patch.object(
+            bot, "supabase_enabled", return_value=False
+        ):
+            bot.set_setting("ai_enabled", "off")
+            bot.set_setting("enabled_languages", "English")
+            settings = bot._get_settings(["ai_enabled", "enabled_languages"])
+
+        self.assertEqual(
+            settings,
+            {"ai_enabled": "off", "enabled_languages": "English"},
+        )
 
     def test_typing_heartbeat_sends_progress_and_stops_cleanly(self):
         async def scenario():
