@@ -12,6 +12,9 @@ from PIL import Image, ImageDraw, ImageFont
 import bot
 
 
+SCREENSHOT_QUESTION = "iPAY, can you check this screenshot?"
+
+
 class TesseractIntegrationTests(unittest.TestCase):
     def _tesseract_command(self):
         command = bot._resolve_tesseract_command()
@@ -114,6 +117,7 @@ class TesseractIntegrationTests(unittest.TestCase):
                     message_id=message_id,
                     photo=[SimpleNamespace(file_id=f"generated-{expected}")],
                     document=None,
+                    caption=SCREENSHOT_QUESTION,
                 )
                 update = SimpleNamespace(
                     effective_message=message,
@@ -228,6 +232,7 @@ class TesseractIntegrationTests(unittest.TestCase):
             message_id=message_id,
             photo=[SimpleNamespace(file_id="generated-forwarded-panels")],
             document=None,
+            caption=SCREENSHOT_QUESTION,
         )
         update = SimpleNamespace(
             effective_message=message,
@@ -289,6 +294,7 @@ class TesseractIntegrationTests(unittest.TestCase):
             message_id=message_id,
             photo=[SimpleNamespace(file_id="generated-technical-error")],
             document=None,
+            caption=SCREENSHOT_QUESTION,
         )
         update = SimpleNamespace(
             effective_message=message,
@@ -421,6 +427,7 @@ class TesseractIntegrationTests(unittest.TestCase):
                     bot=SimpleNamespace(
                         send_message=sender,
                         delete_message=AsyncMock(),
+                        username="ipaybot",
                     ),
                 )
                 message_id = 880000 + index
@@ -428,6 +435,11 @@ class TesseractIntegrationTests(unittest.TestCase):
                     message_id=message_id,
                     photo=[SimpleNamespace(file_id=f"fixture-{filename}")],
                     document=None,
+                    caption=(
+                        "@ipaybot iPAY, can you check this screenshot?"
+                        if expected is not None
+                        else None
+                    ),
                 )
                 update = SimpleNamespace(
                     effective_message=message,
