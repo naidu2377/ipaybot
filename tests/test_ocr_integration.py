@@ -435,11 +435,6 @@ class TesseractIntegrationTests(unittest.TestCase):
                     message_id=message_id,
                     photo=[SimpleNamespace(file_id=f"fixture-{filename}")],
                     document=None,
-                    caption=(
-                        "@ipaybot iPAY, can you check this screenshot?"
-                        if expected is not None
-                        else None
-                    ),
                 )
                 update = SimpleNamespace(
                     effective_message=message,

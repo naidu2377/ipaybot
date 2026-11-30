@@ -4270,6 +4270,10 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
         )
         == category
     )
+    auto_reply_group_locked = (
+        chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+        and strict_locked_match
+    )
 
     # When Gemini Vision is active and user provided a caption or it's a domain-specific issue (payment, wallet):
     if reply_requested and gemini_client and (
@@ -4450,7 +4454,7 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             message.message_id,
             category,
         )
-    if not reply_requested:
+    if not reply_requested and not auto_reply_group_locked:
         log.info(
             "SCREENSHOT AUTO-REPLY SKIPPED "
             "(chat_id=%s, message_id=%s, reason=no_explicit_ipay_question)",
@@ -6922,6 +6926,13 @@ async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if chat.type != ChatType.PRIVATE and not is_group:
         return
 
+    if is_group and _is_group_message_for_bot(message, getattr(context, "bot", None)):
+        greeting_text = re.sub(r"@\w+", "", message_text).strip()
+        if getattr(message, "text", None) and _is_standalone_greeting(greeting_text):
+            if _claim_hi_message(chat.id, getattr(message, "message_id", None), context):
+                await message.reply_text(HI_RESPONSE)
+            return
+
     if not _is_ipay_question(message_text.strip()):
         return
     if is_group and not _is_group_message_for_bot(message, getattr(context, "bot", None)):
@@ -6936,13 +6947,6 @@ async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context,
     ):
         return
-
-    if getattr(message, "text", None):
-        greeting_text = re.sub(r"@\w+", "", text).strip()
-        if _is_standalone_greeting(greeting_text):
-            if _claim_hi_message(chat.id, message_id, context):
-                await message.reply_text(HI_RESPONSE)
-            return
 
     if await _handle_boost_message(update, context, text):
         return

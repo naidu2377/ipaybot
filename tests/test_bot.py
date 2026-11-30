@@ -955,7 +955,6 @@ class BotTests(unittest.TestCase):
                 message_id=11,
                 photo=[SimpleNamespace(file_id="photo")],
                 document=None,
-                caption="@ipaybot iPAY, can you check this payment?",
             )
             update = SimpleNamespace(
                 effective_message=message,
@@ -1524,7 +1523,6 @@ class BotTests(unittest.TestCase):
                         message_id=message_id,
                         photo=[SimpleNamespace(file_id=file_id)],
                         document=None,
-                        caption="@ipaybot iPAY, can you check this screenshot?",
                     ),
                     effective_chat=SimpleNamespace(id=-100, type="supergroup"),
                     effective_user=SimpleNamespace(id=user_id),
@@ -4198,33 +4196,59 @@ class BotTests(unittest.TestCase):
                 self.assertIn(answer, message.reply_text.await_args.args[0])
                 self.assertNotEqual(message.reply_text.await_args.args[0], bot.HI_RESPONSE)
 
-    def test_group_greeting_to_bot_is_ignored_without_a_question(self):
-        message = SimpleNamespace(
-            text="@ipaybot hi",
-            entities=[
-                SimpleNamespace(type="mention", extract=lambda text: "@ipaybot")
-            ],
-            message_id=503,
-            reply_text=AsyncMock(),
-            reply_photo=AsyncMock(),
-        )
-        update = SimpleNamespace(
-            effective_message=message,
-            effective_user=SimpleNamespace(id=123),
-            effective_chat=SimpleNamespace(type=bot.ChatType.SUPERGROUP, id=-10042),
-        )
-        context = SimpleNamespace(
-            bot=SimpleNamespace(id=777, username="ipaybot"),
-            application=SimpleNamespace(
-                bot_data={"guide": self.make_guide(), "last_message_at": {}}
+    def test_group_greeting_gets_reply_only_when_addressed_to_bot(self):
+        cases = (
+            (
+                "@ipaybot hi",
+                None,
+                [SimpleNamespace(type="mention", extract=lambda text: "@ipaybot")],
+                True,
             ),
+            (
+                "hello",
+                SimpleNamespace(from_user=SimpleNamespace(id=777)),
+                [],
+                True,
+            ),
+            ("hi", None, [], False),
         )
-        with patch.object(bot, "_send_home_message", new=AsyncMock()) as home_message:
-            asyncio.run(bot.ai_reply(update, context))
+        for index, (text, reply_to_message, entities, should_reply) in enumerate(cases):
+            with self.subTest(text=text, should_reply=should_reply):
+                message = SimpleNamespace(
+                    text=text,
+                    reply_to_message=reply_to_message,
+                    entities=entities,
+                    message_id=503 + index,
+                    reply_text=AsyncMock(),
+                    reply_photo=AsyncMock(),
+                )
+                update = SimpleNamespace(
+                    effective_message=message,
+                    effective_user=SimpleNamespace(id=123),
+                    effective_chat=SimpleNamespace(
+                        type=bot.ChatType.SUPERGROUP,
+                        id=-10042,
+                    ),
+                )
+                context = SimpleNamespace(
+                    bot=SimpleNamespace(id=777, username="ipaybot"),
+                    application=SimpleNamespace(
+                        bot_data={"guide": self.make_guide(), "last_message_at": {}}
+                    ),
+                )
+                with patch.object(
+                    bot,
+                    "_send_home_message",
+                    new=AsyncMock(),
+                ) as home_message:
+                    asyncio.run(bot.ai_reply(update, context))
 
-        message.reply_text.assert_not_awaited()
-        message.reply_photo.assert_not_awaited()
-        home_message.assert_not_awaited()
+                if should_reply:
+                    message.reply_text.assert_awaited_once_with(bot.HI_RESPONSE)
+                else:
+                    message.reply_text.assert_not_awaited()
+                message.reply_photo.assert_not_awaited()
+                home_message.assert_not_awaited()
 
     def test_relevant_page_image_is_sent_with_a_caption(self):
         image_path = self.root / "page.jpg"

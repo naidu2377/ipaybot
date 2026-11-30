@@ -8,7 +8,7 @@ The bot does not perform, accelerate, or verify withdrawals. Boost replies are a
 
 1. Copy `.env.example` to `.env`. Configure `TELEGRAM_BOT_TOKEN`, Supabase credentials, and `ADMIN_USER_IDS` (comma-separated Telegram numeric IDs).
 2. To enable Gemini chat replies and screenshot Vision confirmation, set `GEMINI_API_KEY` and `AI_ENABLED=true`. `GEMINI_MODEL` defaults to `gemini-3.8-flash`; chat replies default to `200` output tokens and a `20`-second chat timeout. Chat requests do not add application-level retries; screenshot Vision keeps its existing client, retry, and timeout settings. Keep the key in the ignored local `.env` or Render's Environment settings; never add it to source files or Git. The startup log confirms SDK client construction without printing the key; Gemini API access is confirmed on the first request.
-   Ordinary chat replies are sent only for questions that mention iPAY; in groups, the message must also address the bot. Screenshot replies also require a caption that mentions iPAY and asks a question; in groups, the caption must address the bot. Screenshot OCR and classification continue to run for other images, but do not send guidance replies. Explicit commands are unchanged.
+   Ordinary chat replies are sent only for questions that mention iPAY; in groups, the message must also address the bot. In groups, standalone greetings receive a brief response only when the message mentions or replies to the bot. Clearly classified locked-order and locked-withdrawal screenshots in groups receive a reply automatically; other screenshot replies require a caption that mentions iPAY and asks a question, and in groups the caption must address the bot. Screenshot OCR and classification continue to run for other images, but do not send guidance replies. Explicit commands are unchanged.
 3. In Supabase SQL Editor, run the complete [`supabase/schema.sql`](supabase/schema.sql). It includes the existing tables plus the additive question-intelligence objects. The same additive objects are available in [`supabase/migrations/20261111_question_intelligence.sql`](supabase/migrations/20261111_question_intelligence.sql).
 4. Install dependencies and run the bot:
 
@@ -17,10 +17,12 @@ The bot does not perform, accelerate, or verify withdrawals. Boost replies are a
    .\.venv\Scripts\python.exe bot.py
    ```
 
-   Screenshot analysis starts with local OCR. Guidance replies are sent only when
-   the caption explicitly asks an iPAY question (and addresses the bot in groups).
-   Dashboard/profile/menu screenshots, unreadable images, and uncertain
-   classifications are ignored without an automatic reply. Locking replies
+   Screenshot analysis starts with local OCR. In groups, clearly classified
+   locked-order and locked-withdrawal screenshots receive a reply automatically.
+   Other guidance replies require a caption that explicitly asks an iPAY question
+   (and addresses the bot in groups). Dashboard/profile/menu screenshots,
+   unreadable images, and uncertain classifications are ignored without an
+   automatic reply. Locking replies
    require a supported transaction-page layout: category-specific Transition
    Information fields or date/status filters with transaction-record labels.
    On Transition Information pages, a visible red locking stamp can supply
