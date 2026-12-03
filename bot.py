@@ -3994,8 +3994,6 @@ async def _claim_screenshot_image_or_warn(
     message_id: int,
     user_id: int,
     image_hash: str,
-    *,
-    defer_warning: bool = False,
     username: Optional[str] = None,
     first_name: Optional[str] = None,
 ) -> tuple[bool, bool]:
@@ -4018,14 +4016,13 @@ async def _claim_screenshot_image_or_warn(
         return True, True
 
     log.info("Duplicate screenshot image detected (message_id=%s)", message_id)
-    if not defer_warning:
-        await _send_duplicate_screenshot_warning(
-            context,
-            chat_id,
-            message_id,
-            username,
-            first_name,
-        )
+    await _send_duplicate_screenshot_warning(
+        context,
+        chat_id,
+        message_id,
+        username,
+        first_name,
+    )
     return False, False
 
 
@@ -4234,7 +4231,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
         )
 
     cooldown_claimed = False
-    duplicate_image = False
 
     async def release_image_cooldown(reason: str) -> None:
         nonlocal cooldown_claimed
@@ -4264,15 +4260,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             )
         cooldown_claimed = False
 
-    async def warn_for_duplicate_image() -> None:
-        await _send_duplicate_screenshot_warning(
-            context,
-            chat.id,
-            message.message_id,
-            getattr(user, "username", None),
-            getattr(user, "first_name", None),
-        )
-
     if user_id is not None and image_hash is not None:
         allowed, cooldown_claimed = await _claim_screenshot_image_or_warn(
             context,
@@ -4280,10 +4267,11 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             message.message_id,
             user_id,
             image_hash,
-            defer_warning=True,
+            username=getattr(user, "username", None),
+            first_name=getattr(user, "first_name", None),
         )
         if not allowed:
-            duplicate_image = True
+            return
 
     ocr_text = await _read_screenshot_text(message, context, image_bytes)
     if not ocr_text:
@@ -4293,9 +4281,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             chat.id,
             message.message_id,
         )
-        if duplicate_image:
-            await warn_for_duplicate_image()
-            return
         await release_image_cooldown("unreadable_ocr")
         return
     normalized_ocr_text = re.sub(r"[^a-z0-9]+", " ", ocr_text.casefold())
@@ -4377,9 +4362,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             domain=category or domain,
         )
         if vision_reply:
-            if duplicate_image and category not in {"order", "withdrawal"}:
-                await warn_for_duplicate_image()
-                return
             try:
                 await _reply_to_screenshot(context, chat.id, message.message_id, vision_reply)
             except TelegramError as exc:
@@ -4390,9 +4372,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
             return
 
     if not category:
-        if duplicate_image:
-            await warn_for_duplicate_image()
-            return
         if not reply_requested:
             log.info(
                 "SCREENSHOT AUTO-REPLY SKIPPED "
@@ -4519,9 +4498,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
                 chat.id,
                 message.message_id,
             )
-            if duplicate_image:
-                await warn_for_duplicate_image()
-                return
             await release_image_cooldown("vision_not_confirmed")
             return
         if vision_confirmed is None:
@@ -4531,17 +4507,6 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
                 chat.id,
                 message.message_id,
             )
-    if duplicate_image and category not in {"order", "withdrawal"}:
-        await warn_for_duplicate_image()
-        return
-    if duplicate_image:
-        log.info(
-            "Allowing repeated locked screenshot reply "
-            "(chat_id=%s, message_id=%s, category=%s)",
-            chat.id,
-            message.message_id,
-            category,
-        )
     if not reply_requested and not auto_reply_group_locked:
         log.info(
             "SCREENSHOT AUTO-REPLY SKIPPED "

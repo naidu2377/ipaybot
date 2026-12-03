@@ -1633,7 +1633,7 @@ class BotTests(unittest.TestCase):
         with patch.object(bot, "DB_PATH", self.root / "concurrent-screenshots.sqlite3"):
             asyncio.run(scenario())
 
-    def test_group_screenshot_handler_accepts_image_documents(self):
+    def test_group_screenshot_handler_deletes_duplicate_image_documents(self):
         async def scenario():
             context = SimpleNamespace(
                 application=SimpleNamespace(bot_data={}),
@@ -1652,7 +1652,7 @@ class BotTests(unittest.TestCase):
             update = SimpleNamespace(
                 effective_message=message,
                 effective_chat=SimpleNamespace(id=-100, type="group"),
-                effective_user=SimpleNamespace(id=8),
+                effective_user=SimpleNamespace(id=8, username="image_sender"),
             )
             duplicate = SimpleNamespace(
                 effective_message=SimpleNamespace(
@@ -1664,7 +1664,7 @@ class BotTests(unittest.TestCase):
                     caption="@ipaybot iPAY, can you check this screenshot?",
                 ),
                 effective_chat=SimpleNamespace(id=-100, type="group"),
-                effective_user=SimpleNamespace(id=8),
+                effective_user=SimpleNamespace(id=8, username="image_sender"),
             )
             ocr = AsyncMock(
                 return_value=(
@@ -1684,16 +1684,25 @@ class BotTests(unittest.TestCase):
                 await bot.group_screenshot_handler(update, context)
                 await bot.group_screenshot_handler(duplicate, context)
 
-            self.assertEqual(ocr.await_count, 2)
+            self.assertEqual(ocr.await_count, 1)
             sent_messages = context.bot.send_message.await_args_list
             self.assertEqual(len(sent_messages), 2)
-            for call, expected_message_id in zip(sent_messages, (41, 42)):
-                self.assertEqual(
-                    call.kwargs["reply_to_message_id"],
-                    expected_message_id,
-                )
-                self.assertIn(call.kwargs["text"], bot.WITHDRAWAL_IMAGE_REPLIES)
-            context.bot.delete_message.assert_not_awaited()
+            replies = [
+                call for call in sent_messages
+                if call.kwargs["text"] in bot.WITHDRAWAL_IMAGE_REPLIES
+            ]
+            warnings = [
+                call for call in sent_messages
+                if call.kwargs["text"].startswith("⚠️ DUPLICATE IMAGE DETECTED!")
+            ]
+            self.assertEqual(len(replies), 1)
+            self.assertEqual(replies[0].kwargs["reply_to_message_id"], 41)
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("👤 User: @image_sender", warnings[0].kwargs["text"])
+            context.bot.delete_message.assert_awaited_once_with(
+                chat_id=-100,
+                message_id=42,
+            )
 
         with patch.object(bot, "DB_PATH", self.root / "image-documents.sqlite3"):
             asyncio.run(scenario())
@@ -1705,27 +1714,20 @@ class BotTests(unittest.TestCase):
                 "Locking 22:58:41 Income Activity Quota Balance "
                 "Feedback received waiting for processing Proceed",
                 bot.ORDER_IMAGE_REPLIES,
-                True,
             ),
             (
                 "Withdrawal 08/11/2026 - 14/11/2026 Locking "
                 "Locking 09:05:04 Quota Balance",
                 bot.WITHDRAWAL_IMAGE_REPLIES,
-                True,
             ),
             (
                 "Withdrawal Pending transaction 100.00 Quota 100.00 "
                 "Balance 27.00",
                 bot.WITHDRAWAL_PENDING_IMAGE_REPLIES,
-                False,
             ),
         )
 
-        for index, (
-            ocr_text,
-            category_templates,
-            allow_duplicate_reply,
-        ) in enumerate(categories):
+        for index, (ocr_text, category_templates) in enumerate(categories):
             with self.subTest(category=index):
                 context = SimpleNamespace(
                     application=SimpleNamespace(bot_data={}),
@@ -1759,7 +1761,10 @@ class BotTests(unittest.TestCase):
                             id=chat_id,
                             type="supergroup",
                         ),
-                        effective_user=SimpleNamespace(id=501),
+                        effective_user=SimpleNamespace(
+                            id=501,
+                            username="image_sender",
+                        ),
                     )
 
                 updates = [
@@ -1795,7 +1800,7 @@ class BotTests(unittest.TestCase):
                 ):
                     asyncio.run(scenario())
 
-                self.assertEqual(ocr.await_count, 2)
+                self.assertEqual(ocr.await_count, 1)
                 calls = context.bot.send_message.await_args_list
                 self.assertEqual(len(calls), 2)
                 texts = [call.kwargs["text"] for call in calls]
@@ -1803,21 +1808,19 @@ class BotTests(unittest.TestCase):
                     text for text in texts
                     if text.startswith("⚠️ DUPLICATE IMAGE DETECTED!")
                 ]
-                self.assertEqual(len(warnings), 0 if allow_duplicate_reply else 1)
+                self.assertEqual(len(warnings), 1)
+                self.assertIn("👤 User: @image_sender", warnings[0])
                 self.assertEqual(
                     sum(text in category_templates for text in texts),
-                    2 if allow_duplicate_reply else 1,
+                    1,
                 )
-                if allow_duplicate_reply:
-                    context.bot.delete_message.assert_not_awaited()
-                else:
-                    context.bot.delete_message.assert_awaited_once()
-                    self.assertIn(
-                        context.bot.delete_message.await_args.kwargs["message_id"],
-                        {update.effective_message.message_id for update in updates},
-                    )
+                context.bot.delete_message.assert_awaited_once()
+                self.assertIn(
+                    context.bot.delete_message.await_args.kwargs["message_id"],
+                    {update.effective_message.message_id for update in updates},
+                )
 
-    def test_five_repeated_locked_image_uploads_each_receive_a_reply(self):
+    def test_repeated_locked_images_only_reply_to_the_first_upload(self):
         context = SimpleNamespace(
             application=SimpleNamespace(bot_data={}),
             bot=SimpleNamespace(
@@ -1835,7 +1838,7 @@ class BotTests(unittest.TestCase):
                     caption="@ipaybot iPAY, can you check this screenshot?",
                 ),
                 effective_chat=SimpleNamespace(id=-900, type="group"),
-                effective_user=SimpleNamespace(id=901),
+                effective_user=SimpleNamespace(id=901, username="image_sender"),
             )
             for index in range(5)
         ]
@@ -1870,17 +1873,27 @@ class BotTests(unittest.TestCase):
         ):
             asyncio.run(scenario())
 
-        self.assertEqual(ocr.await_count, 5)
+        self.assertEqual(ocr.await_count, 1)
         calls = context.bot.send_message.await_args_list
         self.assertEqual(len(calls), 5)
+        replies = [
+            call for call in calls
+            if call.kwargs["text"] in bot.ORDER_IMAGE_REPLIES
+        ]
+        warnings = [
+            call for call in calls
+            if call.kwargs["text"].startswith("⚠️ DUPLICATE IMAGE DETECTED!")
+        ]
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0].kwargs["reply_to_message_id"], 900)
+        self.assertEqual(len(warnings), 4)
         self.assertTrue(
-            all(call.kwargs["text"] in bot.ORDER_IMAGE_REPLIES for call in calls)
+            all("👤 User: @image_sender" in call.kwargs["text"] for call in warnings)
         )
         self.assertEqual(
-            [call.kwargs["reply_to_message_id"] for call in calls],
-            [900, 901, 902, 903, 904],
+            [call.kwargs["message_id"] for call in context.bot.delete_message.await_args_list],
+            [901, 902, 903, 904],
         )
-        context.bot.delete_message.assert_not_awaited()
 
     def test_duplicate_warning_reports_failed_delete_without_false_claim(self):
         from telegram.error import Forbidden
