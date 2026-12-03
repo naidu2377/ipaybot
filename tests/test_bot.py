@@ -2566,7 +2566,8 @@ class BotTests(unittest.TestCase):
         self.assertEqual(
             commands,
             {
-                "start", "help", "menu", "hi", "faq", "agent", "report", "urgent",
+                "start", "help", "menu", "hi", "hii", "hello", "helo", "hey", "hiya",
+                "faq", "agent", "report", "urgent",
                 "wallets", "issues", "security", "support", "referral", "commission",
                 "rewards", "payment", "withdrawal", "relink", "walletstatus",
                 "troubleshoot", "newwallets", "quota", *bot.BOOST_COMMANDS,
@@ -4202,52 +4203,63 @@ class BotTests(unittest.TestCase):
                 guide.retrieve.assert_not_called()
                 message.reply_text.assert_not_awaited()
 
-    def test_automatic_greetings_are_ignored_without_an_ipay_question(self):
-        greeting_messages = (
-            "hi",
-            "hii",
-            "hiii",
-            "hiiii",
-            "Hello",
-            "HEY",
-            "heyy",
-            "Good morning",
-            "  GOOD    AFTERNOON  ",
-            "good evening",
-            "hello buddy",
-            "Hi buddy",
-            "Hey buddy",
-            "Hi!!!",
-            "@ipaybot hi",
+    def test_greetings_reply_in_private_and_when_addressed_in_groups(self):
+        cases = (
+            ("hi", bot.ChatType.PRIVATE, False, True),
+            ("helo", bot.ChatType.PRIVATE, False, True),
+            ("@ipaybot hii", bot.ChatType.SUPERGROUP, True, True),
+            ("@ipaybot hello!!!", bot.ChatType.GROUP, True, True),
+            ("hello everyone", bot.ChatType.SUPERGROUP, False, False),
         )
-        chat_types = (
-            bot.ChatType.PRIVATE,
-            bot.ChatType.GROUP,
-            bot.ChatType.SUPERGROUP,
-        )
-
-        for index, greeting in enumerate(greeting_messages):
-            with self.subTest(greeting=greeting):
+        for index, (text, chat_type, addressed, should_reply) in enumerate(cases):
+            with self.subTest(text=text, chat_type=chat_type):
                 message = SimpleNamespace(
-                    text=greeting,
+                    text=text,
                     message_id=600 + index,
+                    entities=(
+                        [SimpleNamespace(type="mention", extract=lambda value: "@ipaybot")]
+                        if addressed
+                        else []
+                    ),
                     reply_text=AsyncMock(),
                 )
                 update = SimpleNamespace(
                     effective_message=message,
                     effective_user=SimpleNamespace(id=123),
                     effective_chat=SimpleNamespace(
-                        type=chat_types[index % len(chat_types)],
+                        type=chat_type,
                         id=-10042 - index,
                     ),
                 )
                 context = SimpleNamespace(
-                    application=SimpleNamespace(bot_data={})
+                    bot=SimpleNamespace(id=777, username="ipaybot"),
+                    application=SimpleNamespace(bot_data={}),
                 )
 
                 asyncio.run(bot.ai_reply(update, context))
 
-                message.reply_text.assert_not_awaited()
+                if should_reply:
+                    message.reply_text.assert_awaited_once_with(bot.HI_RESPONSE)
+                else:
+                    message.reply_text.assert_not_awaited()
+
+    def test_greeting_command_aliases_are_registered(self):
+        application = bot.build_application(
+            "FAKE:TOKEN",
+            guide=self.make_guide(),
+        )
+        registered_commands = {
+            command
+            for handlers in application.handlers.values()
+            for handler in handlers
+            if isinstance(handler, CommandHandler)
+            for command in handler.commands
+        }
+        self.assertTrue(
+            {"hi", "hii", "hello", "helo", "hey", "hiya"}.issubset(
+                registered_commands
+            )
+        )
 
     def test_automatic_greeting_deduplicates_with_hi_command(self):
         message = SimpleNamespace(text="hi", message_id=650, reply_text=AsyncMock())

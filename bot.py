@@ -2297,8 +2297,8 @@ def _is_standalone_greeting(text: str) -> bool:
     normalized = re.sub(r"\s+", " ", text.casefold()).strip()
     normalized = re.sub(r"[!.,?;:]+$", "", normalized).strip()
     return re.fullmatch(
-        r"(?:h+i+|hello|hey+|good morning|good afternoon|good evening|"
-        r"h+i+ buddy|hello buddy|hey+ buddy)",
+        r"(?:h+i+|h+e+l+o+|h+e+y+|hiya+|good morning|good afternoon|"
+        r"good evening|h+i+ buddy|h+e+l+o+ buddy|h+e+y+ buddy)",
         normalized,
     ) is not None
 
@@ -7007,7 +7007,11 @@ async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if chat.type != ChatType.PRIVATE and not is_group:
         return
 
-    if is_group and _is_group_message_for_bot(message, getattr(context, "bot", None)):
+    addressed_to_bot = (
+        is_group
+        and _is_group_message_for_bot(message, getattr(context, "bot", None))
+    )
+    if not is_group or addressed_to_bot:
         greeting_text = re.sub(r"@\w+", "", message_text).strip()
         if getattr(message, "text", None) and _is_standalone_greeting(greeting_text):
             if _claim_hi_message(chat.id, getattr(message, "message_id", None), context):
@@ -7342,7 +7346,12 @@ def build_application(
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("menu", menu_command))
-    application.add_handler(CommandHandler("hi", hi_command))
+    application.add_handler(
+        CommandHandler(
+            ["hi", "hii", "hello", "helo", "hey", "hiya"],
+            hi_command,
+        )
+    )
     application.add_handler(CommandHandler("faq", faq_command))
     application.add_handler(CommandHandler("agent", agent_command))
     application.add_handler(CommandHandler("report", report_command))
