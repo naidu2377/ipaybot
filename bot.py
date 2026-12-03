@@ -2088,6 +2088,16 @@ def _extract_entity_text(message, entity) -> str:
     return text[offset : offset + length]
 
 
+def _is_bot_authored_message(update, message) -> bool:
+    return any(
+        getattr(sender, "is_bot", False)
+        for sender in (
+            getattr(update, "effective_user", None),
+            getattr(message, "from_user", None),
+        )
+    )
+
+
 def _is_group_message_for_bot(message, bot) -> bool:
     reply = getattr(message, "reply_to_message", None)
     sender = getattr(reply, "from_user", None)
@@ -4149,6 +4159,13 @@ async def group_screenshot_handler(update: Update, context: ContextTypes.DEFAULT
     message = update.effective_message
     chat = update.effective_chat
     if not message or not chat:
+        return
+    if _is_bot_authored_message(update, message):
+        log.debug(
+            "Ignoring bot-authored screenshot (chat_id=%s, message_id=%s)",
+            chat.id,
+            message.message_id,
+        )
         return
     if chat.type not in (ChatType.PRIVATE, ChatType.GROUP, ChatType.SUPERGROUP):
         log.info(
@@ -6974,6 +6991,8 @@ def _ai_unavailable_answer(question: str, guide: Guide) -> str:
 async def ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat = update.effective_chat
+    if message and _is_bot_authored_message(update, message):
+        return
     message_text = (getattr(message, "text", None) or getattr(message, "caption", None)) if message else None
     if not message or not message_text or not chat:
         return

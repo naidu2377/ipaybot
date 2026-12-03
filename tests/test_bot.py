@@ -1034,6 +1034,42 @@ class BotTests(unittest.TestCase):
         read_text.assert_awaited_once()
         context.bot.send_message.assert_not_awaited()
 
+    def test_bot_authored_screenshot_is_not_claimed_deleted_or_replied_to(self):
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={}),
+            bot=SimpleNamespace(
+                send_message=AsyncMock(),
+                delete_message=AsyncMock(),
+                username="ipaybot",
+            ),
+        )
+        message = SimpleNamespace(
+            message_id=17,
+            photo=[SimpleNamespace(file_id="rose-welcome-photo")],
+            document=None,
+            from_user=SimpleNamespace(id=7777, username="MissRose_bot", is_bot=True),
+        )
+        update = SimpleNamespace(
+            effective_message=message,
+            effective_user=message.from_user,
+            effective_chat=SimpleNamespace(id=-100, type="supergroup"),
+        )
+        with (
+            patch.object(bot, "_claim_screenshot_reply") as claim,
+            patch.object(bot, "_download_screenshot_bytes", new=AsyncMock()) as download,
+        ):
+            asyncio.run(
+                bot.group_screenshot_handler(
+                    update,
+                    context,
+                )
+            )
+
+        claim.assert_not_called()
+        download.assert_not_awaited()
+        context.bot.delete_message.assert_not_awaited()
+        context.bot.send_message.assert_not_awaited()
+
     def test_screenshot_replies_parse_html_formatting(self):
         context = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
         asyncio.run(bot._reply_to_screenshot(context, -100, 16, "<b>Payment</b>"))
@@ -3710,6 +3746,43 @@ class BotTests(unittest.TestCase):
         )
         with patch.object(bot, "_ai_answer", new=AsyncMock()) as ai_answer:
             asyncio.run(bot.ai_reply(update, context))
+        ai_answer.assert_not_awaited()
+        message.reply_text.assert_not_awaited()
+
+    def test_ai_reply_ignores_bot_authored_welcome_text(self):
+        rose = SimpleNamespace(
+            id=7777,
+            username="MissRose_bot",
+            is_bot=True,
+        )
+        message = SimpleNamespace(
+            text="@ipaybot iPAY, can you help?",
+            caption=None,
+            message_id=988,
+            from_user=rose,
+            reply_text=AsyncMock(),
+        )
+        update = SimpleNamespace(
+            effective_message=message,
+            effective_user=rose,
+            effective_chat=SimpleNamespace(
+                type=bot.ChatType.SUPERGROUP,
+                id=-100,
+            ),
+        )
+        context = SimpleNamespace(
+            bot=SimpleNamespace(id=9999, username="ipaybot"),
+            application=SimpleNamespace(
+                bot_data={"guide": self.make_guide()},
+            ),
+        )
+        with (
+            patch.object(bot, "_claim_ai_message") as claim,
+            patch.object(bot, "_ai_answer", new=AsyncMock()) as ai_answer,
+        ):
+            asyncio.run(bot.ai_reply(update, context))
+
+        claim.assert_not_called()
         ai_answer.assert_not_awaited()
         message.reply_text.assert_not_awaited()
 
