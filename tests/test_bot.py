@@ -1729,12 +1729,16 @@ class BotTests(unittest.TestCase):
             ]
             warnings = [
                 call for call in sent_messages
-                if call.kwargs["text"].startswith("⚠️ DUPLICATE IMAGE DETECTED!")
+                if call.kwargs["text"].startswith("⚠️ Hi ")
             ]
             self.assertEqual(len(replies), 1)
             self.assertEqual(replies[0].kwargs["reply_to_message_id"], 41)
             self.assertEqual(len(warnings), 1)
-            self.assertIn("👤 User: @image_sender", warnings[0].kwargs["text"])
+            self.assertIn(
+                '<a href="tg://user?id=8">image_sender</a> (@image_sender)',
+                warnings[0].kwargs["text"],
+            )
+            self.assertEqual(warnings[0].kwargs["parse_mode"], "HTML")
             context.bot.delete_message.assert_awaited_once_with(
                 chat_id=-100,
                 message_id=42,
@@ -1842,10 +1846,13 @@ class BotTests(unittest.TestCase):
                 texts = [call.kwargs["text"] for call in calls]
                 warnings = [
                     text for text in texts
-                    if text.startswith("⚠️ DUPLICATE IMAGE DETECTED!")
+                    if text.startswith("⚠️ Hi ")
                 ]
                 self.assertEqual(len(warnings), 1)
-                self.assertIn("👤 User: @image_sender", warnings[0])
+                self.assertIn(
+                    '<a href="tg://user?id=501">image_sender</a> (@image_sender)',
+                    warnings[0],
+                )
                 self.assertEqual(
                     sum(text in category_templates for text in texts),
                     1,
@@ -1918,13 +1925,17 @@ class BotTests(unittest.TestCase):
         ]
         warnings = [
             call for call in calls
-            if call.kwargs["text"].startswith("⚠️ DUPLICATE IMAGE DETECTED!")
+            if call.kwargs["text"].startswith("⚠️ Hi ")
         ]
         self.assertEqual(len(replies), 1)
         self.assertEqual(replies[0].kwargs["reply_to_message_id"], 900)
         self.assertEqual(len(warnings), 4)
         self.assertTrue(
-            all("👤 User: @image_sender" in call.kwargs["text"] for call in warnings)
+            all(
+                '<a href="tg://user?id=901">image_sender</a> (@image_sender)'
+                in call.kwargs["text"]
+                for call in warnings
+            )
         )
         self.assertEqual(
             [call.kwargs["message_id"] for call in context.bot.delete_message.await_args_list],
@@ -1978,7 +1989,10 @@ class BotTests(unittest.TestCase):
             message_id=911,
         )
         warning = context.bot.send_message.await_args.kwargs["text"]
-        self.assertIn("👤 User: Test User", warning)
+        self.assertIn(
+            '<a href="tg://user?id=902">Test User</a>',
+            warning,
+        )
         self.assertNotIn("User ID", warning)
         self.assertIn(
             "The bot could not delete the repeated image. Please remove it manually.",
@@ -2032,16 +2046,86 @@ class BotTests(unittest.TestCase):
             message_id=921,
         )
         self.assertIn(
-            "👤 User: @ipay_member",
+            '<a href="tg://user?id=904">ipay_member</a> (@ipay_member)',
             context.bot.send_message.await_args.kwargs["text"],
         )
         self.assertEqual(
             context.bot.send_message.await_args.kwargs["text"],
-            "⚠️ DUPLICATE IMAGE DETECTED!\n\n"
-            "👤 User: @ipay_member\n\n"
+            "⚠️ Hi <a href=\"tg://user?id=904\">ipay_member</a> (@ipay_member), "
+            "duplicate image detected!\n\n"
             "🗑️ Your repeated image has been deleted.\n\n"
             "⏳ Please wait 5 minutes before sending the same image again.\n\n"
             "◆ THANK YOU FOR YOUR COOPERATION!",
+        )
+
+    def test_duplicate_warning_greets_and_mentions_user_and_schedules_cleanup(self):
+        created_tasks = []
+
+        def create_task(coroutine, **kwargs):
+            task = asyncio.create_task(coroutine, **kwargs)
+            created_tasks.append(task)
+            return task
+
+        application = SimpleNamespace(
+            bot_data={},
+            create_task=Mock(side_effect=create_task),
+        )
+        context = SimpleNamespace(
+            application=application,
+            bot=SimpleNamespace(
+                send_message=AsyncMock(
+                    return_value=SimpleNamespace(message_id=930)
+                ),
+                delete_message=AsyncMock(),
+            ),
+        )
+        cleanup = AsyncMock()
+
+        async def scenario():
+            with patch.object(
+                bot,
+                "_delete_duplicate_warning_after_delay",
+                new=cleanup,
+            ):
+                await bot._send_duplicate_screenshot_warning(
+                    context,
+                    chat_id=-905,
+                    message_id=929,
+                    username="test_member",
+                    first_name="<Test & Member>",
+                    user_id=905,
+                )
+                await asyncio.gather(*created_tasks)
+
+        asyncio.run(scenario())
+
+        sent = context.bot.send_message.await_args.kwargs
+        self.assertIn(
+            'Hi <a href="tg://user?id=905">&lt;Test &amp; Member&gt;</a> '
+            '(@test_member)',
+            sent["text"],
+        )
+        self.assertEqual(sent["parse_mode"], "HTML")
+        application.create_task.assert_called_once()
+        self.assertEqual(
+            application.create_task.call_args.kwargs["name"],
+            "delete-duplicate-warning--905-930",
+        )
+        cleanup.assert_awaited_once_with(context, -905, 930)
+
+    def test_duplicate_warning_cleanup_waits_three_minutes(self):
+        context = SimpleNamespace(
+            bot=SimpleNamespace(delete_message=AsyncMock())
+        )
+        with patch.object(bot.asyncio, "sleep", new=AsyncMock()) as sleep:
+            asyncio.run(
+                bot._delete_duplicate_warning_after_delay(context, -906, 931)
+            )
+
+        sleep.assert_awaited_once_with(180)
+        context.bot.delete_message.assert_awaited_once_with(
+            chat_id=-906,
+            message_id=931,
         )
 
     def test_unclassified_image_can_be_retried_without_duplicate_warning(self):

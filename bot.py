@@ -311,6 +311,7 @@ SCREENSHOT_IMAGE_COOLDOWN_SECONDS = max(
     1,
     int(os.getenv("SCREENSHOT_IMAGE_COOLDOWN_SECONDS", "300")),
 )
+DUPLICATE_IMAGE_WARNING_DELETE_SECONDS = 180
 MAX_SCREENSHOT_BYTES = 20 * 1024 * 1024
 MAX_SCREENSHOT_PIXELS = 40_000_000
 SCREENSHOT_OCR_TIMEOUT_SECONDS = max(
@@ -3932,11 +3933,18 @@ def _duplicate_image_warning(
     username: Optional[str],
     first_name: Optional[str],
     deleted: bool,
+    user_id: Optional[int] = None,
 ) -> str:
+    display_name = first_name or username or "there"
+    safe_name = escape(display_name)
+    if type(user_id) is int and user_id > 0:
+        greeting_name = f'<a href="tg://user?id={user_id}">{safe_name}</a>'
+    else:
+        greeting_name = safe_name
     user_name = (
-        f"@{username}"
+        f"{greeting_name} (@{escape(username)})"
         if username
-        else first_name or "username unavailable"
+        else greeting_name
     )
     deletion_notice = (
         "🗑️ Your repeated image has been deleted."
@@ -3952,12 +3960,31 @@ def _duplicate_image_warning(
     else:
         wait_period = f"{cooldown} second" if cooldown == 1 else f"{cooldown} seconds"
     return (
-        "⚠️ DUPLICATE IMAGE DETECTED!\n\n"
-        f"👤 User: {user_name}\n\n"
+        f"⚠️ Hi {user_name}, duplicate image detected!\n\n"
         f"{deletion_notice}\n\n"
         f"⏳ Please wait {wait_period} before sending the same image again.\n\n"
         "◆ THANK YOU FOR YOUR COOPERATION!"
     )
+
+
+async def _delete_duplicate_warning_after_delay(
+    context,
+    chat_id: int,
+    message_id: int,
+) -> None:
+    await asyncio.sleep(DUPLICATE_IMAGE_WARNING_DELETE_SECONDS)
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except TelegramError as exc:
+        log.warning(
+            "Could not delete duplicate image warning "
+            "(chat_id=%s, message_id=%s, type=%s, code=%s, detail=%s)",
+            chat_id,
+            message_id,
+            type(exc).__name__,
+            getattr(exc, "code", "unknown"),
+            _safe_error_detail(exc),
+        )
 
 
 async def _delete_duplicate_screenshot(context, chat_id: int, message_id: int) -> bool:
@@ -3986,16 +4013,50 @@ async def _send_duplicate_screenshot_warning(
     message_id: int,
     username: Optional[str] = None,
     first_name: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> None:
     deleted = await _delete_duplicate_screenshot(context, chat_id, message_id)
-    warning = _duplicate_image_warning(username, first_name, deleted)
+    warning = _duplicate_image_warning(username, first_name, deleted, user_id)
     try:
-        await context.bot.send_message(chat_id=chat_id, text=warning)
+        sent_message = await context.bot.send_message(
+            chat_id=chat_id,
+            text=warning,
+            parse_mode="HTML",
+        )
     except TelegramError as exc:
         log.warning(
             "Could not send duplicate image warning (%s)",
             type(exc).__name__,
         )
+        return
+
+    warning_message_id = getattr(sent_message, "message_id", None)
+    if type(warning_message_id) is not int:
+        log.warning(
+            "Duplicate image warning returned no message ID; "
+            "automatic deletion was not scheduled (chat_id=%s)",
+            chat_id,
+        )
+        return
+
+    application = getattr(context, "application", None)
+    create_task = getattr(application, "create_task", None)
+    if not callable(create_task):
+        log.warning(
+            "Application task scheduler unavailable; duplicate image warning "
+            "will not be automatically deleted (chat_id=%s, message_id=%s)",
+            chat_id,
+            warning_message_id,
+        )
+        return
+    create_task(
+        _delete_duplicate_warning_after_delay(
+            context,
+            chat_id,
+            warning_message_id,
+        ),
+        name=f"delete-duplicate-warning-{chat_id}-{warning_message_id}",
+    )
 
 
 async def _claim_screenshot_image_or_warn(
@@ -4032,6 +4093,7 @@ async def _claim_screenshot_image_or_warn(
         message_id,
         username,
         first_name,
+        user_id,
     )
     return False, False
 
